@@ -19,6 +19,7 @@ extern std::shared_ptr<SohMenu> mSohMenu;
 }
 
 #define CVAR_HAT CVAR_ENHANCEMENT("HatPhysics.Enabled")
+#define CVAR_HAT_TEST CVAR_ENHANCEMENT("HatPhysics.Test")
 #define CVAR_HAT_STRENGTH CVAR_ENHANCEMENT("HatPhysics.Strength")
 
 namespace {
@@ -27,7 +28,7 @@ struct Spring {
     float angle = 0.0f, velocity = 0.0f;
     void Step(float target, float impulse) {
         velocity += impulse + (target - angle) * 0.22f - velocity * 0.28f;
-        angle = std::clamp(angle + velocity, -6000.0f, 6000.0f);
+        angle = std::clamp(angle + velocity, -12000.0f, 12000.0f);
     }
 };
 
@@ -41,14 +42,10 @@ bool sHasWritten = false;
 
 } // namespace
 
-// Roda depois da animacao e antes de o Link ser desenhado
-static void UpdateHat() {
+// Roda durante o desenho do Link, logo antes do osso do gorro
+static void UpdateHat(Player* player) {
     PlayState* play = gPlayState;
-    if (play == nullptr) {
-        return;
-    }
-    Player* player = GET_PLAYER(play);
-    if (player == nullptr || player->skelAnime.jointTable == nullptr) {
+    if (play == nullptr || player == nullptr || player->skelAnime.jointTable == nullptr) {
         return;
     }
 
@@ -61,8 +58,8 @@ static void UpdateHat() {
         sLastSpeedY = speedY;
         sLastYaw = player->actor.shape.rot.y;
 
-        sFlap.Step(speed * 220.0f, fall * -120.0f);
-        sSide.Step(0.0f, std::clamp((float)turn, -3000.0f, 3000.0f) * 0.18f);
+        sFlap.Step(speed * 600.0f, fall * -300.0f);
+        sSide.Step(0.0f, std::clamp((float)turn, -3000.0f, 3000.0f) * 0.4f);
     }
 
     Vec3s& joint = player->skelAnime.jointTable[PLAYER_LIMB_HAT];
@@ -70,16 +67,28 @@ static void UpdateHat() {
     if (!sHasWritten || joint.x != sWritten.x || joint.y != sWritten.y || joint.z != sWritten.z) {
         sBase = joint;
     }
-    float strength = std::clamp(CVarGetInteger(CVAR_HAT_STRENGTH, 100), 0, 200) / 100.0f;
+    float strength = std::clamp(CVarGetInteger(CVAR_HAT_STRENGTH, 100), 0, 400) / 100.0f;
+    int flap = (int)std::clamp(sFlap.angle * strength, -14000.0f, 14000.0f);
+    int side = (int)std::clamp(sSide.angle * strength, -10000.0f, 10000.0f);
+    if (CVarGetInteger(CVAR_HAT_TEST, 0)) {
+        flap = 0x4000; // 90 graus, so para ver se o gorro responde
+    }
     joint.x = sBase.x;
-    joint.y = (s16)(sBase.y + (s16)(sSide.angle * strength));
-    joint.z = (s16)(sBase.z + (s16)(sFlap.angle * strength));
+    joint.y = (s16)(sBase.y + side);
+    joint.z = (s16)(sBase.z + flap);
     sWritten = joint;
     sHasWritten = true;
 }
 
 static void RegisterHat() {
-    COND_HOOK(OnPlayDrawBegin, CVarGetInteger(CVAR_HAT, 1), UpdateHat);
+    COND_VB_SHOULD(VB_PLAYER_OVERRIDE_LIMB_DRAW, CVarGetInteger(CVAR_HAT, 1), {
+        s32 limbIndex = va_arg(args, s32);
+        va_arg(args, Gfx**);
+        Actor* actor = va_arg(args, Actor*);
+        if (limbIndex == PLAYER_LIMB_HEAD) {
+            UpdateHat((Player*)actor);
+        }
+    });
 }
 
 static void RegisterHatWidgets() {
@@ -89,7 +98,8 @@ static void RegisterHatWidgets() {
         .Options(UIWidgets::CheckboxOptions().DefaultValue(true));
     SohGui::mSohMenu->AddWidget(path, "Forca do balanco: %d%%", WIDGET_CVAR_SLIDER_INT)
         .CVar(CVAR_HAT_STRENGTH)
-        .Options(UIWidgets::IntSliderOptions().Min(0).Max(200).DefaultValue(100));
+        .Options(UIWidgets::IntSliderOptions().Min(0).Max(400).DefaultValue(100));
+    SohGui::mSohMenu->AddWidget(path, "Teste: virar o gorro 90 graus", WIDGET_CVAR_CHECKBOX).CVar(CVAR_HAT_TEST);
 }
 
 static RegisterShipInitFunc initFunc(RegisterHat, { CVAR_HAT });

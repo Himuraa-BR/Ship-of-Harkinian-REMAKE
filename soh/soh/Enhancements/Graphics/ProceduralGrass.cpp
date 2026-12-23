@@ -344,8 +344,11 @@ void Triangle(Walk& w, int i0, int i1, int i2) {
         // so vale onde existe chao solido (evita grama flutuando)
         Vec3f from = { tuft.x, tuft.y + 10.0f, tuft.z };
         CollisionPoly* floor = nullptr;
-        float height = BgCheck_EntityRaycastFloor1(&w.play->colCtx, &floor, &from);
-        if (floor == nullptr || std::fabs(height - tuft.y) > 12.0f) {
+        s32 bgId = BGCHECK_SCENE;
+        float height = BgCheck_EntityRaycastFloor3(&w.play->colCtx, &floor, &bgId, &from);
+        // pontes, madeira e pedra tem outro material na colisao
+        if (floor == nullptr || bgId != BGCHECK_SCENE || std::fabs(height - tuft.y) > 12.0f ||
+            (s32)func_80041F10(&w.play->colCtx, floor, bgId) != MATERIAL_GRASS) {
             continue;
         }
         sTufts.push_back(tuft);
