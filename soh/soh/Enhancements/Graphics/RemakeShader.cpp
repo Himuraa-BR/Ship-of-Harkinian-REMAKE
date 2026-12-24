@@ -24,13 +24,13 @@ extern std::shared_ptr<SohMenu> mSohMenu;
 
 #define CVAR_SHADER CVAR_ENHANCEMENT("RemakeShader.Enabled")
 
-alignas(8) static const char sShaderName[] = "__OTR__shaders/directx/remake";
+alignas(8) static const char sShaderName[] = "__OTR__remake/cores";
 static bool sPushed = false;
 
-// Sem o arquivo CoresRemake.o2r o jogo fecharia, por isso conferimos antes
+// Sem o arquivo remake/cores.hlsl o jogo fecharia, por isso conferimos antes
 static bool HasShaderFile() {
     return Ship::Context::GetRawInstance()->GetResourceManager()->GetArchiveManager()->HasFile(
-        "shaders/directx/remake.hlsl");
+        "remake/cores.hlsl");
 }
 
 // Vale so para o mundo 3D: o HUD e os menus ficam com as cores originais
@@ -67,9 +67,11 @@ static void RegisterShaderEnd() {
 
 static void RegisterShaderWidgets() {
     WidgetPath path = { "Enhancements", "Graphics", SECTION_COLUMN_1 };
-    SohGui::mSohMenu->AddWidget(path, "Cores estilo remake (precisa do CoresRemake.o2r)", WIDGET_CVAR_CHECKBOX)
+    SohGui::mSohMenu->AddWidget(path, "Cores estilo remake", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_SHADER)
         .Options(UIWidgets::CheckboxOptions().DefaultValue(true));
+    SohGui::mSohMenu->AddWidget(path, "AVISO: arquivo do shader nao encontrado", WIDGET_TEXT)
+        .PreFunc([](WidgetInfo& info) { info.isHidden = HasShaderFile(); });
 }
 
 static RegisterShipInitFunc initBegin(RegisterShaderBegin, { CVAR_SHADER });

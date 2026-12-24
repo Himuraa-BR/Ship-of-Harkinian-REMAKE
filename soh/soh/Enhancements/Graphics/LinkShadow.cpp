@@ -40,16 +40,16 @@ static void SetShadowVtx(Vtx& v, float x, float y, float z, u8 alpha) {
 }
 
 // Monta a lista de desenho: cor do vertice, alfa do vertice x alfa do ambiente
-static Gfx* EmitShadow(Gfx* dl, Vtx* vtx, int triangles, int darkness, u32 renderMode, u32 renderMode2) {
+static Gfx* EmitShadow(Gfx* dl, Vtx* vtx, int triangles, int darkness, Mtx* matrix) {
     gDPPipeSync(dl++);
     gSPTexture(dl++, 0, 0, 0, G_TX_RENDERTILE, G_OFF);
     gDPSetCycleType(dl++, G_CYC_1CYCLE);
-    gDPSetRenderMode(dl++, renderMode, renderMode2);
+    gDPSetRenderMode(dl++, G_RM_ZB_XLU_SURF, G_RM_ZB_XLU_SURF2);
     gDPSetEnvColor(dl++, 0, 0, 0, darkness);
     gDPSetCombineLERP(dl++, 0, 0, 0, SHADE, SHADE, 0, ENVIRONMENT, 0, 0, 0, 0, SHADE, SHADE, 0, ENVIRONMENT, 0);
     gSPClearGeometryMode(dl++, G_CULL_BOTH | G_LIGHTING | G_FOG | G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR);
     gSPSetGeometryMode(dl++, G_ZBUFFER | G_SHADE | G_SHADING_SMOOTH);
-    gSPMatrix(dl++, &gMtxClear, G_MTX_MODELVIEW | G_MTX_LOAD | G_MTX_NOPUSH);
+    gSPMatrix(dl++, matrix, G_MTX_MODELVIEW | G_MTX_LOAD | G_MTX_NOPUSH);
     for (int first = 0; first < triangles; first += 10) {
         int n = std::min(10, triangles - first);
         gSPVertex(dl++, (uintptr_t)&vtx[first * 3], n * 3, 0);
@@ -72,7 +72,9 @@ extern const s32 gShadowActorCount;
 #define CVAR_LSHADOW CVAR_ENHANCEMENT("LinkShadow.Enabled")
 
 namespace {
-constexpr int MAX_TRIS = 12000;
+constexpr int MAX_TRIS = 24000;
+constexpr int GRID = 48;          // resolucao da silhueta
+constexpr float SCALE = 8.0f;     // vertices com precisao de 1/8 de unidade
 Vtx sVtx[2][MAX_TRIS * 3];
 Gfx sDl[2][MAX_TRIS + MAX_TRIS / 10 + 32];
 
@@ -121,6 +123,8 @@ struct Caster {
     float floorPoint[3], normal[3];
     Vtx* out;
     int triangles = 0;
+    float origin[3];
+    std::vector<float> flat; // triangulos ja projetados, 9 numeros cada
 
     void Project(const float* p, float* q) {
         float nl = normal[0] * SUN[0] + normal[1] * SUN[1] + normal[2] * SUN[2];
@@ -132,16 +136,92 @@ struct Caster {
         }
     }
     void Triangle(int a, int b, int c) {
-        if (triangles >= MAX_TRIS || a > 63 || b > 63 || c > 63) {
+        if (flat.size() >= 9 * 4000 || a > 63 || b > 63 || c > 63) {
             return;
         }
         int index[3] = { a, b, c };
         for (int i = 0; i < 3; i++) {
             float q[3];
             Project(buffer[index[i]], q);
-            SetShadowVtx(out[triangles * 3 + i], q[0], q[1], q[2], 255);
+            flat.insert(flat.end(), q, q + 3);
         }
-        triangles++;
+    }
+
+    // Junta todos os triangulos em uma unica mancha, sem sobreposicao
+    void Flush() {
+        if (flat.empty()) {
+            return;
+        }
+        float minX = flat[0], maxX = flat[0], minZ = flat[2], maxZ = flat[2];
+        for (size_t i = 0; i < flat.size(); i += 3) {
+            minX = std::min(minX, flat[i]);
+            maxX = std::max(maxX, flat[i]);
+            minZ = std::min(minZ, flat[i + 2]);
+            maxZ = std::max(maxZ, flat[i + 2]);
+        }
+        float cell = std::max(std::max(maxX - minX, maxZ - minZ) / (GRID - 4), 0.5f);
+        minX -= cell * 2;
+        minZ -= cell * 2;
+        static u8 mask[GRID + 1][GRID + 1];
+        static u8 soft[GRID + 1][GRID + 1];
+        std::fill(&mask[0][0], &mask[0][0] + (GRID + 1) * (GRID + 1), 0);
+        for (size_t t = 0; t < flat.size(); t += 9) {
+            const float* p = &flat[t];
+            float det = (p[5] - p[8]) * (p[0] - p[6]) + (p[6] - p[3]) * (p[2] - p[8]);
+            if (std::fabs(det) < 0.001f) {
+                continue;
+            }
+            int i0 = (int)std::floor((std::min({ p[0], p[3], p[6] }) - minX) / cell);
+            int i1 = (int)std::ceil((std::max({ p[0], p[3], p[6] }) - minX) / cell);
+            int j0 = (int)std::floor((std::min({ p[2], p[5], p[8] }) - minZ) / cell);
+            int j1 = (int)std::ceil((std::max({ p[2], p[5], p[8] }) - minZ) / cell);
+            for (int i = std::max(i0, 0); i <= std::min(i1, GRID); i++) {
+                for (int j = std::max(j0, 0); j <= std::min(j1, GRID); j++) {
+                    float x = minX + i * cell, z = minZ + j * cell;
+                    float u = ((p[5] - p[8]) * (x - p[6]) + (p[6] - p[3]) * (z - p[8])) / det;
+                    float v = ((p[8] - p[2]) * (x - p[6]) + (p[0] - p[6]) * (z - p[8])) / det;
+                    if (u >= -0.05f && v >= -0.05f && u + v <= 1.05f) {
+                        mask[i][j] = 1;
+                    }
+                }
+            }
+        }
+        flat.clear();
+        // suaviza a borda
+        for (int i = 0; i <= GRID; i++) {
+            for (int j = 0; j <= GRID; j++) {
+                int sum = 0;
+                for (int a = -1; a <= 1; a++) {
+                    for (int b = -1; b <= 1; b++) {
+                        int x = std::clamp(i + a, 0, GRID), z = std::clamp(j + b, 0, GRID);
+                        sum += mask[x][z] * (a == 0 ? 2 : 1) * (b == 0 ? 2 : 1);
+                    }
+                }
+                soft[i][j] = (u8)(sum * 255 / 16);
+            }
+        }
+        auto vertex = [&](Vtx& v, int i, int j) {
+            float x = minX + i * cell, z = minZ + j * cell;
+            float y = floorPoint[1] -
+                      (normal[0] * (x - floorPoint[0]) + normal[2] * (z - floorPoint[2])) / std::max(normal[1], 0.2f) +
+                      1.5f;
+            SetShadowVtx(v, (x - origin[0]) * SCALE, (y - origin[1]) * SCALE, (z - origin[2]) * SCALE, soft[i][j]);
+        };
+        for (int i = 0; i < GRID; i++) {
+            for (int j = 0; j < GRID; j++) {
+                if (!(soft[i][j] | soft[i + 1][j] | soft[i][j + 1] | soft[i + 1][j + 1]) || triangles + 2 > MAX_TRIS) {
+                    continue;
+                }
+                Vtx* v = &out[triangles * 3];
+                vertex(v[0], i, j);
+                vertex(v[1], i + 1, j);
+                vertex(v[2], i, j + 1);
+                vertex(v[3], i + 1, j);
+                vertex(v[4], i + 1, j + 1);
+                vertex(v[5], i, j + 1);
+                triangles += 2;
+            }
+        }
     }
     void Load(const Vtx* v, int n, int at, const Mat& m) {
         for (int i = 0; v != nullptr && i < n && at >= 0 && at + i < 64; i++) {
@@ -313,6 +393,7 @@ void AddShadow(PlayState* play, Caster& c, Actor& a, const SkelAnime& anime, flo
         Mat current = limb.matrix;
         c.Walk(limb.list, current, 0);
     }
+    c.Flush();
 }
 } // namespace
 
@@ -329,6 +410,9 @@ static void DrawLinkShadow() {
     static Caster c;
     c.out = sVtx[frame];
     c.triangles = 0;
+    c.origin[0] = player->actor.world.pos.x;
+    c.origin[1] = player->actor.world.pos.y;
+    c.origin[2] = player->actor.world.pos.z;
     AddShadow(play, c, player->actor, player->skelAnime, LINK_IS_ADULT ? 1.0f : 0.64f);
 
     const Vec3f link = player->actor.world.pos;
@@ -352,11 +436,12 @@ static void DrawLinkShadow() {
     if (c.triangles == 0) {
         return;
     }
-    // grava a profundidade para os triangulos sobrepostos nao escurecerem em dobro
-    const u32 mode = AA_EN | Z_CMP | Z_UPD | IM_RD | CVG_DST_FULL | FORCE_BL | ZMODE_XLU;
-    EmitShadow(sDl[frame], sVtx[frame], c.triangles, 110,
-               mode | GBL_c1(G_BL_CLR_IN, G_BL_A_IN, G_BL_CLR_MEM, G_BL_1MA),
-               mode | GBL_c2(G_BL_CLR_IN, G_BL_A_IN, G_BL_CLR_MEM, G_BL_1MA));
+    Matrix_Push();
+    Matrix_Translate(c.origin[0], c.origin[1], c.origin[2], MTXMODE_NEW);
+    Matrix_Scale(1.0f / SCALE, 1.0f / SCALE, 1.0f / SCALE, MTXMODE_APPLY);
+    Mtx* matrix = MATRIX_NEWMTX(play->state.gfxCtx);
+    Matrix_Pop();
+    EmitShadow(sDl[frame], sVtx[frame], c.triangles, 100, matrix);
 
     OPEN_DISPS(play->state.gfxCtx);
     gSPDisplayList(POLY_XLU_DISP++, sDl[frame]);
