@@ -7,6 +7,8 @@
 #include "ship/resource/ResourceManager.h"
 #include "ship/resource/archive/ArchiveManager.h"
 #include "ship/Context.h"
+#include "fast/Fast3dWindow.h"
+#include "fast/interpreter.h"
 
 extern "C" {
 #include "z64.h"
@@ -33,11 +35,27 @@ static bool HasShaderFile() {
         "remake/cores.hlsl");
 }
 
+// O jogo nao inicializa o contador de shaders; registramos o nosso com um numero fixo (1),
+// senao ele pode receber um numero invalido e ser ignorado
+static bool RegisterShaderId() {
+    auto window =
+        std::dynamic_pointer_cast<Fast::Fast3dWindow>(Ship::Context::GetRawInstance()->GetWindow());
+    if (window == nullptr) {
+        return false;
+    }
+    auto interpreter = window->GetInterpreterWeak().lock();
+    if (interpreter == nullptr) {
+        return false;
+    }
+    interpreter->mShaders[1] = sShaderName + 7; // sem o "__OTR__"
+    return true;
+}
+
 // Vale so para o mundo 3D: o HUD e os menus ficam com as cores originais
 static void BeginShader() {
     PlayState* play = gPlayState;
     sPushed = false;
-    if (play == nullptr || !HasShaderFile()) {
+    if (play == nullptr || !HasShaderFile() || !RegisterShaderId()) {
         return;
     }
     OPEN_DISPS(play->state.gfxCtx);

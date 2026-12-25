@@ -362,6 +362,9 @@ void AddShadow(PlayState* play, Caster& c, Actor& a, const SkelAnime& anime, flo
         anime.limbCount > 100) {
         return;
     }
+    if (a.yDistToWater > 5.0f) { // dentro da agua: sem sombra
+        return;
+    }
     Vec3f from = { a.world.pos.x, a.world.pos.y + 30.0f, a.world.pos.z };
     CollisionPoly* poly = nullptr;
     float floor = BgCheck_EntityRaycastFloor1(&play->colCtx, &poly, &from);
