@@ -114,7 +114,12 @@ Mat Rotate(int axis, s16 angle) {
 struct Limb {
     const Gfx* list;
     Mat matrix;
+    int index;
 };
+
+// Pecas que o jogo realmente desenhou no Link (maos com espada e escudo, bainha...)
+const Gfx* sLinkLists[PLAYER_LIMB_MAX];
+bool sLinkSeen[PLAYER_LIMB_MAX];
 
 struct Caster {
     Mat matrices[100];
@@ -159,9 +164,11 @@ struct Caster {
             minZ = std::min(minZ, flat[i + 2]);
             maxZ = std::max(maxZ, flat[i + 2]);
         }
-        float cell = std::max(std::max(maxX - minX, maxZ - minZ) / (GRID - 4), 0.5f);
-        minX -= cell * 2;
-        minZ -= cell * 2;
+        // celula e inicio presos a uma grade fixa do mundo, para a borda nao tremer
+        float cell = std::ceil(std::max(maxX - minX, maxZ - minZ) / (GRID - 4) * 2.0f) / 2.0f;
+        cell = std::max(cell, 1.0f);
+        minX = std::floor(minX / cell) * cell - cell * 2;
+        minZ = std::floor(minZ / cell) * cell - cell * 2;
         static u8 mask[GRID + 1][GRID + 1];
         static u8 soft[GRID + 1][GRID + 1];
         std::fill(&mask[0][0], &mask[0][0] + (GRID + 1) * (GRID + 1), 0);
@@ -347,7 +354,7 @@ void Pose(const SkelAnime& anime, float rootScale, int index, const Mat& parent,
     }
     Mat m = Mul(Mul(Mul(Mul(parent, Translate(x, y, z)), Rotate(2, rot.z)), Rotate(1, rot.y)), Rotate(0, rot.x));
     if (limb->dList != nullptr) {
-        limbs.push_back({ limb->dList, m });
+        limbs.push_back({ limb->dList, m, index });
     }
     if (limb->child != 0xFF) {
         Pose(anime, rootScale, limb->child, m, limbs, depth + 1);
@@ -357,7 +364,7 @@ void Pose(const SkelAnime& anime, float rootScale, int index, const Mat& parent,
     }
 }
 
-void AddShadow(PlayState* play, Caster& c, Actor& a, const SkelAnime& anime, float rootScale) {
+void AddShadow(PlayState* play, Caster& c, Actor& a, const SkelAnime& anime, float rootScale, bool isLink) {
     if (a.draw == nullptr || anime.skeleton == nullptr || anime.jointTable == nullptr || anime.limbCount < 2 ||
         anime.limbCount > 100) {
         return;
@@ -394,7 +401,12 @@ void AddShadow(PlayState* play, Caster& c, Actor& a, const SkelAnime& anime, flo
     }
     for (const Limb& limb : limbs) {
         Mat current = limb.matrix;
-        c.Walk(limb.list, current, 0);
+        const Gfx* list = limb.list;
+        int playerLimb = limb.index + 1;
+        if (isLink && playerLimb < PLAYER_LIMB_MAX && sLinkSeen[playerLimb]) {
+            list = sLinkLists[playerLimb];
+        }
+        c.Walk(list, current, 0);
     }
     c.Flush();
 }
@@ -413,10 +425,10 @@ static void DrawLinkShadow() {
     static Caster c;
     c.out = sVtx[frame];
     c.triangles = 0;
-    c.origin[0] = player->actor.world.pos.x;
-    c.origin[1] = player->actor.world.pos.y;
-    c.origin[2] = player->actor.world.pos.z;
-    AddShadow(play, c, player->actor, player->skelAnime, LINK_IS_ADULT ? 1.0f : 0.64f);
+    c.origin[0] = std::floor(player->actor.world.pos.x / 1024.0f) * 1024.0f;
+    c.origin[1] = std::floor(player->actor.world.pos.y / 1024.0f) * 1024.0f;
+    c.origin[2] = std::floor(player->actor.world.pos.z / 1024.0f) * 1024.0f;
+    AddShadow(play, c, player->actor, player->skelAnime, LINK_IS_ADULT ? 1.0f : 0.64f, true);
 
     const Vec3f link = player->actor.world.pos;
     int others = 0;
@@ -429,7 +441,7 @@ static void DrawLinkShadow() {
             }
             for (int i = 0; i < gShadowActorCount; i++) {
                 if (gShadowActorIds[i] == actor->id) {
-                    AddShadow(play, c, *actor, *(const SkelAnime*)((const u8*)actor + gShadowAnimOffsets[i]), 1.0f);
+                    AddShadow(play, c, *actor, *(const SkelAnime*)((const u8*)actor + gShadowAnimOffsets[i]), 1.0f, false);
                     others++;
                     break;
                 }
@@ -452,6 +464,14 @@ static void DrawLinkShadow() {
 }
 
 static void RegisterLinkShadow() {
+    COND_VB_SHOULD(VB_PLAYER_OVERRIDE_LIMB_DRAW, CVarGetInteger(CVAR_LSHADOW, 1), {
+        s32 limbIndex = va_arg(args, s32);
+        Gfx** dList = va_arg(args, Gfx**);
+        if (limbIndex > 0 && limbIndex < PLAYER_LIMB_MAX) {
+            sLinkLists[limbIndex] = *dList;
+            sLinkSeen[limbIndex] = true;
+        }
+    });
     COND_HOOK(OnPlayDrawEnd, CVarGetInteger(CVAR_LSHADOW, 1), DrawLinkShadow);
 }
 static void RegisterLinkShadowWidgets() {
